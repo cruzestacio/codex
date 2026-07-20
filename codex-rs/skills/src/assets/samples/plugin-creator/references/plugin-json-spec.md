@@ -53,7 +53,7 @@
 - `name` (`string`): Plugin identifier (kebab-case, no spaces). Required if `plugin.json` is provided and used as manifest name and component namespace.
 - `version` (`string`): Plugin semantic version.
 - `description` (`string`): Short purpose summary.
-- `author` (`object`): Publisher identity.
+- `author` (`object`, optional): Publisher identity.
   - `name` (`string`): Author or team name.
   - `email` (`string`): Contact email.
   - `url` (`string`): Author/team homepage or profile URL.
@@ -61,11 +61,20 @@
 - `repository` (`string`): Source code URL.
 - `license` (`string`): License identifier (for example `MIT`, `Apache-2.0`).
 - `keywords` (`array` of `string`): Search/discovery tags.
-- `skills` (`string`): Relative path to skill directories/files.
-- `hooks` (`string`): Hook config path.
+- `skills` (`string` or array of strings, optional): `./`-prefixed paths to skill directories or
+  `SKILL.md` files, resolved relative to the plugin root.
+- `hooks` (`string`, array of strings, object, or array of objects, optional): A `./`-prefixed hook
+  companion path, multiple companion paths, an inline hooks object, or multiple inline objects.
 - `mcpServers` (`string` or `object`): MCP config path, or an object whose keys are MCP server names and whose values are MCP server config objects.
 - `apps` (`string`): App manifest path for plugin integrations.
-- `interface` (`object`): Interface/UX metadata block for plugin presentation.
+- `interface` (`object`, optional): Interface/UX metadata block for plugin presentation.
+
+All fields except `name`, `version`, and `description` are optional. Rich metadata remains fully
+validated whenever it is present.
+
+Hook paths must name existing regular JSON files inside the plugin archive. Hook companions and
+inline objects use the same event, matcher, and handler schema. Arrays cannot mix paths and inline
+objects.
 
 `mcpServers` may be declared as a companion file path:
 
@@ -114,7 +123,13 @@ Or as an object directly in `plugin.json`:
 ### Path conventions and defaults
 
 - Path values should be relative and begin with `./`.
-- `skills`, `hooks`, and string-valued `mcpServers` are supplemented on top of default component discovery; they do not replace defaults.
+- When `skills` is omitted, Codex discovers the optional `skills/` directory. A declared `skills`
+  value selects the declared destination instead.
+- When `hooks` is omitted, Codex discovers optional `hooks/hooks.json`. Declared hook entries
+  replace that default.
+- Missing optional defaults do not fail validation.
+- Declared paths must exist, start with `./`, and stay inside the plugin archive after lexical and
+  filesystem resolution. Absolute, traversal, symlink, and archive escapes are rejected.
 - Custom path values must follow the plugin root convention and naming/namespacing rules.
 - This repo’s scaffold writes `.codex-plugin/plugin.json`; treat that as the manifest location this skill generates.
 
@@ -202,8 +217,8 @@ personal marketplace unless the caller explicitly requests a repo-local destinat
 
 - The validator mirrors the workspace plugin ingestion schema so generated plugins follow the same
   manifest contract from the start.
-- Plugin manifests must include real values for `name`, `version`, `description`,
-  `author.name`, and the required `interface` fields.
+- Plugin manifests must include real values for `name`, `version`, and `description`. `author` and
+  `interface` are optional; their existing field requirements apply when each object is present.
 - `version` must use strict semver.
 - `websiteURL`, `privacyPolicyURL`, and `termsOfServiceURL` must be absolute `https://` URLs when
   present.
@@ -212,7 +227,7 @@ personal marketplace unless the caller explicitly requests a repo-local destinat
 - `apps` should appear in `plugin.json` only when `.app.json` actually exists.
 - `mcpServers` may point to `.mcp.json` or contain the MCP server object directly in
   `plugin.json`.
-- Validation rejects unsupported manifest fields such as `hooks`, so the scaffold keeps them out of
-  generated manifests.
+- Validation accepts all four documented `hooks` forms and validates every referenced companion or
+  inline object without executing handlers.
 - Run `scripts/validate_plugin.py <plugin-path>` before handing back a generated plugin. It adds one
   intentional preflight check that rejects leftover `[TODO: ...]` placeholders.

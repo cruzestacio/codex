@@ -186,7 +186,12 @@ See `references/installing-and-updating.md` for the expected cachebuster and rei
 - Do not remove required structure; keep `.codex-plugin/plugin.json` present.
 - Do not leave `[TODO: ...]` placeholders in plugin manifests.
 - Keep `apps` and `mcpServers` out of `plugin.json` unless their companion files are actually created.
-- Omit unsupported plugin manifest fields that validation rejects, including `hooks`.
+- Declare `hooks` only as a `./`-prefixed path, an array of such paths, an inline hooks object,
+  or an array of inline hooks objects. Referenced hook files must exist and validate.
+- Treat `author` and `interface` as optional rich metadata. When present, keep their complete
+  validation contract, including URLs and referenced assets.
+- Resolve declared `skills` paths from the plugin root. When `skills` or `hooks` is omitted, keep
+  Codex default discovery without requiring an absent optional default.
 - If creating files inside an existing plugin path, use `--force` only when overwrite is intentional.
 - Preserve any existing marketplace `interface.displayName`.
 - When generating marketplace entries, always write `policy.installation`, `policy.authentication`, and `category` even if their values are defaults.
