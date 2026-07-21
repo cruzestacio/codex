@@ -23,6 +23,20 @@ SEMVER_RE = re.compile(
     r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$"
 )
 HEX_COLOR_RE = re.compile(r"^#[0-9A-F]{6}$", re.IGNORECASE)
+WINDOWS_ABSOLUTE_PATH_RE = re.compile(r"^[A-Za-z]:[\\/]")
+HOOK_EVENT_NAMES = {
+    "PreToolUse",
+    "PermissionRequest",
+    "PostToolUse",
+    "PreCompact",
+    "PostCompact",
+    "SessionStart",
+    "SessionEnd",
+    "UserPromptSubmit",
+    "SubagentStart",
+    "SubagentStop",
+    "Stop",
+}
 
 
 def parse_args() -> argparse.Namespace:
@@ -98,6 +112,7 @@ def validate_manifest_shape(
         "version",
         "description",
         "skills",
+        "hooks",
         "apps",
         "mcpServers",
         "interface",
@@ -117,14 +132,15 @@ def validate_manifest_shape(
         errors.append("plugin.json field `version` must be strict semver")
     require_non_empty_string(manifest, "description", errors)
 
-    author = require_object(manifest, "author", errors)
+    author = validate_optional_object(manifest, "author", errors)
     if author is not None:
         reject_unknown_fields(author, {"name", "email", "url"}, "author", errors)
         require_non_empty_string(author, "name", errors, prefix="author")
         validate_optional_non_empty_string(author, "email", errors, prefix="author")
         validate_optional_https_url(author, "url", errors, prefix="author")
 
-    validate_optional_contract_path(manifest, "skills", "skills", errors)
+    validate_manifest_skills(plugin_root, manifest, errors)
+    validate_manifest_hooks(plugin_root, manifest, errors)
     validate_optional_contract_path(manifest, "apps", ".app.json", errors)
     validate_manifest_mcp_servers(plugin_root, manifest, errors)
 
@@ -133,9 +149,7 @@ def validate_manifest_shape(
             plugin_root / ".app.json",
             errors,
         )
-    validate_skill_manifests(plugin_root, errors)
-
-    interface = require_object(manifest, "interface", errors)
+    interface = validate_optional_object(manifest, "interface", errors)
     if interface is None:
         return
     reject_unknown_fields(
@@ -201,12 +215,14 @@ def validate_manifest_shape(
             )
 
 
-def require_object(
+def validate_optional_object(
     payload: dict[str, Any],
     key: str,
     errors: list[str],
 ) -> dict[str, Any] | None:
-    value = payload.get(key)
+    if key not in payload:
+        return None
+    value = payload[key]
     if not isinstance(value, dict):
         errors.append(f"plugin.json field `{key}` must be an object")
         return None
@@ -316,6 +332,58 @@ def normalize_contract_path(raw_path: str) -> str | None:
     return normalized or None
 
 
+def resolve_archive_member(
+    base_dir: Path,
+    archive_root: Path,
+    raw_path: Any,
+    label: str,
+    errors: list[str],
+    *,
+    expected: str,
+) -> Path | None:
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        errors.append(f"{label} must be a non-empty `./`-prefixed path")
+        return None
+    if not raw_path.startswith("./"):
+        errors.append(f"{label} must start with `./` relative to the plugin root")
+        return None
+
+    portable_path = raw_path.replace("\\", "/")
+    relative_path = portable_path[2:]
+    if (
+        not relative_path
+        or relative_path.startswith("/")
+        or WINDOWS_ABSOLUTE_PATH_RE.match(relative_path)
+    ):
+        errors.append(f"{label} must stay inside the plugin archive")
+        return None
+
+    components = relative_path.split("/")
+    if any(component == ".." for component in components):
+        errors.append(f"{label} must stay inside the plugin archive")
+        return None
+    if any(not component for component in components[:-1]):
+        errors.append(f"{label} must be a normalized relative path")
+        return None
+    if expected == "file" and not components[-1]:
+        errors.append(f"{label} must point to a regular file")
+        return None
+
+    normalized_path = PurePosixPath(relative_path).as_posix()
+    archive_root_resolved = archive_root.resolve()
+    resolved_path = (base_dir / normalized_path).resolve()
+    if not resolved_path.is_relative_to(archive_root_resolved):
+        errors.append(f"{label} must stay inside the plugin archive")
+        return None
+    if expected == "file" and not resolved_path.is_file():
+        errors.append(f"{label} must point to an existing regular file")
+        return None
+    if expected == "directory" and not resolved_path.is_dir():
+        errors.append(f"{label} must point to an existing directory")
+        return None
+    return resolved_path
+
+
 def validate_app_manifest(path: Path, errors: list[str]) -> None:
     payload = load_companion_json_object(path, "`.app.json`", errors)
     if payload is None:
@@ -401,17 +469,251 @@ def reject_companion_unknown_fields(
         errors.append(f"{prefix} field `{key}` is not accepted by plugin validation")
 
 
-def validate_skill_manifests(plugin_root: Path, errors: list[str]) -> None:
-    skills_root = plugin_root / "skills"
-    if not skills_root.is_dir():
+def validate_manifest_hooks(
+    plugin_root: Path,
+    manifest: dict[str, Any],
+    errors: list[str],
+) -> None:
+    if "hooks" not in manifest:
+        default_path = plugin_root / "hooks" / "hooks.json"
+        if not default_path.exists() and not default_path.is_symlink():
+            return
+        resolved_path = resolve_archive_member(
+            plugin_root,
+            plugin_root,
+            "./hooks/hooks.json",
+            "default `hooks/hooks.json`",
+            errors,
+            expected="file",
+        )
+        if resolved_path is not None:
+            validate_hook_companion(resolved_path, "default `hooks/hooks.json`", errors)
+        return
+
+    hooks = manifest["hooks"]
+    if isinstance(hooks, str):
+        validate_hook_path(plugin_root, hooks, "plugin.json field `hooks`", errors)
+        return
+    if isinstance(hooks, dict):
+        validate_hook_file(hooks, "plugin.json field `hooks`", errors)
+        return
+    if not isinstance(hooks, list) or not hooks:
+        errors.append(
+            "plugin.json field `hooks` must be a path, array of paths, inline object, "
+            "or array of inline objects"
+        )
+        return
+    if all(isinstance(item, str) for item in hooks):
+        for index, raw_path in enumerate(hooks):
+            validate_hook_path(
+                plugin_root,
+                raw_path,
+                f"plugin.json field `hooks[{index}]`",
+                errors,
+            )
+        return
+    if all(isinstance(item, dict) for item in hooks):
+        for index, hook_file in enumerate(hooks):
+            validate_hook_file(
+                hook_file,
+                f"plugin.json field `hooks[{index}]`",
+                errors,
+            )
+        return
+    errors.append(
+        "plugin.json field `hooks` arrays must contain only paths or only inline objects"
+    )
+
+
+def validate_hook_path(
+    plugin_root: Path,
+    raw_path: Any,
+    label: str,
+    errors: list[str],
+) -> None:
+    resolved_path = resolve_archive_member(
+        plugin_root,
+        plugin_root,
+        raw_path,
+        label,
+        errors,
+        expected="file",
+    )
+    if resolved_path is not None:
+        validate_hook_companion(resolved_path, label, errors)
+
+
+def validate_hook_companion(path: Path, label: str, errors: list[str]) -> None:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        errors.append(f"{label} must contain valid JSON")
+        return
+    if not isinstance(payload, dict):
+        errors.append(f"{label} must contain a JSON object")
+        return
+    validate_hook_file(payload, label, errors)
+
+
+def validate_hook_file(
+    payload: dict[str, Any],
+    label: str,
+    errors: list[str],
+) -> None:
+    reject_hook_unknown_fields(payload, {"description", "hooks"}, label, errors)
+    description = payload.get("description")
+    if description is not None and not isinstance(description, str):
+        errors.append(f"{label} field `description` must be a string")
+    events = payload.get("hooks", {})
+    if not isinstance(events, dict):
+        errors.append(f"{label} field `hooks` must be an object")
+        return
+    for event, matcher_groups in events.items():
+        event_label = f"{label} field `hooks.{event}`"
+        if event not in HOOK_EVENT_NAMES:
+            errors.append(f"{event_label} is not a supported hook event")
+            continue
+        if not isinstance(matcher_groups, list):
+            errors.append(f"{event_label} must be an array")
+            continue
+        for group_index, matcher_group in enumerate(matcher_groups):
+            validate_hook_matcher_group(
+                matcher_group,
+                f"{event_label}[{group_index}]",
+                errors,
+            )
+
+
+def validate_hook_matcher_group(value: Any, label: str, errors: list[str]) -> None:
+    if not isinstance(value, dict):
+        errors.append(f"{label} must be an object")
+        return
+    reject_hook_unknown_fields(value, {"matcher", "hooks"}, label, errors)
+    matcher = value.get("matcher")
+    if matcher is not None:
+        if not isinstance(matcher, str):
+            errors.append(f"{label} field `matcher` must be a string")
+        elif matcher not in {"", "*"}:
+            try:
+                re.compile(matcher)
+            except re.error:
+                errors.append(f"{label} field `matcher` must be a valid regex")
+    handlers = value.get("hooks", [])
+    if not isinstance(handlers, list):
+        errors.append(f"{label} field `hooks` must be an array")
+        return
+    for handler_index, handler in enumerate(handlers):
+        validate_hook_handler(handler, f"{label} field `hooks[{handler_index}]`", errors)
+
+
+def validate_hook_handler(value: Any, label: str, errors: list[str]) -> None:
+    if not isinstance(value, dict):
+        errors.append(f"{label} must be an object")
+        return
+    handler_type = value.get("type")
+    if handler_type not in {"command", "prompt", "agent"}:
+        errors.append(f"{label} field `type` must be `command`, `prompt`, or `agent`")
+        return
+    if handler_type != "command":
+        reject_hook_unknown_fields(value, {"type"}, label, errors)
+        return
+
+    allowed_fields = {
+        "type",
+        "command",
+        "commandWindows",
+        "command_windows",
+        "timeout",
+        "async",
+        "statusMessage",
+        "additionalContextLimit",
+    }
+    reject_hook_unknown_fields(value, allowed_fields, label, errors)
+    command = value.get("command")
+    if not isinstance(command, str) or not command.strip():
+        errors.append(f"{label} field `command` must be a non-empty string")
+    if "commandWindows" in value and "command_windows" in value:
+        errors.append(f"{label} must not define both command Windows aliases")
+    for field in ("commandWindows", "command_windows", "statusMessage"):
+        field_value = value.get(field)
+        if field_value is not None and (
+            not isinstance(field_value, str) or not field_value.strip()
+        ):
+            errors.append(f"{label} field `{field}` must be a non-empty string")
+    for field in ("timeout", "additionalContextLimit"):
+        field_value = value.get(field)
+        if field_value is not None and (
+            isinstance(field_value, bool)
+            or not isinstance(field_value, int)
+            or field_value < 0
+        ):
+            errors.append(f"{label} field `{field}` must be a non-negative integer")
+    async_value = value.get("async")
+    if async_value is not None and not isinstance(async_value, bool):
+        errors.append(f"{label} field `async` must be a boolean")
+
+
+def reject_hook_unknown_fields(
+    payload: dict[str, Any],
+    allowed_fields: set[str],
+    label: str,
+    errors: list[str],
+) -> None:
+    for key in sorted(set(payload) - allowed_fields):
+        errors.append(f"{label} field `{key}` is not accepted by hook validation")
+
+
+def validate_manifest_skills(
+    plugin_root: Path,
+    manifest: dict[str, Any],
+    errors: list[str],
+) -> None:
+    if "skills" in manifest:
+        skills_root = resolve_archive_member(
+            plugin_root,
+            plugin_root,
+            manifest["skills"],
+            "plugin.json field `skills`",
+            errors,
+            expected="directory",
+        )
+        if skills_root is None:
+            return
+    else:
+        default_path = plugin_root / "skills"
+        if not default_path.exists() and not default_path.is_symlink():
+            return
+        skills_root = resolve_archive_member(
+            plugin_root,
+            plugin_root,
+            "./skills/",
+            "default `skills/`",
+            errors,
+            expected="directory",
+        )
+        if skills_root is None:
+            return
+
+    if (skills_root / "SKILL.md").is_file():
+        validate_skill_manifest(plugin_root, skills_root, errors)
         return
     for skill_root in sorted(skills_root.iterdir(), key=lambda path: path.name):
-        if skill_root.name.startswith(".") or not skill_root.is_dir():
+        if skill_root.name.startswith("."):
             continue
-        validate_skill_manifest(skill_root, errors)
+        resolved_skill_root = skill_root.resolve()
+        if not resolved_skill_root.is_relative_to(plugin_root.resolve()):
+            errors.append(f"skill `{skill_root.name}` must stay inside the plugin archive")
+            continue
+        if not resolved_skill_root.is_dir():
+            continue
+        validate_skill_manifest(plugin_root, resolved_skill_root, errors)
 
 
-def validate_skill_manifest(skill_root: Path, errors: list[str]) -> None:
+def validate_skill_manifest(
+    plugin_root: Path,
+    skill_root: Path,
+    errors: list[str],
+) -> None:
     skill_md_path = skill_root / "SKILL.md"
     if not skill_md_path.is_file():
         errors.append(f"skill `{skill_root.name}` is missing `SKILL.md`")
@@ -454,7 +756,7 @@ def validate_skill_manifest(skill_root: Path, errors: list[str]) -> None:
     agent_yaml_path = skill_root / "agents" / "openai.yaml"
     if agent_yaml_path.is_file():
         validate_skill_agent_manifest(
-            plugin_root=skill_root.parent.parent,
+            plugin_root=plugin_root,
             skill_root=skill_root,
             agent_yaml_path=agent_yaml_path,
             errors=errors,
@@ -610,19 +912,14 @@ def validate_asset_path(
     errors: list[str],
 ) -> None:
     label = field if field.startswith("skill `") else f"plugin.json field `{field}`"
-    if not isinstance(raw_path, str) or not raw_path.strip():
-        errors.append(f"{label} must be a non-empty relative path")
-        return
-    candidate = PurePosixPath(raw_path.replace("\\", "/"))
-    if candidate.is_absolute() or any(part in {"", ".", ".."} for part in candidate.parts):
-        errors.append(f"{label} must stay inside the plugin archive")
-        return
-    resolved_path = (base_dir / candidate.as_posix()).resolve()
-    if not resolved_path.is_relative_to(allowed_root.resolve()):
-        errors.append(f"{label} must stay inside the plugin archive")
-        return
-    if not resolved_path.is_file():
-        errors.append(f"{label} points to a missing file")
+    resolve_archive_member(
+        base_dir,
+        allowed_root,
+        raw_path,
+        label,
+        errors,
+        expected="file",
+    )
 
 
 if __name__ == "__main__":

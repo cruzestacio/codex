@@ -93,8 +93,8 @@ See `references/installing-and-updating.md` for the expected cachebuster and rei
   - `My--Plugin` → `my-plugin`
   - underscores, spaces, and punctuation are converted to `-`
   - result is lower-case hyphen-delimited with consecutive hyphens collapsed
+- Always creates `skills/`, matching the rich scaffold's declared `./skills/` destination.
 - Supports optional creation of:
-  - `skills/`
   - `hooks/`
   - `scripts/`
   - `assets/`
@@ -186,7 +186,14 @@ See `references/installing-and-updating.md` for the expected cachebuster and rei
 - Do not remove required structure; keep `.codex-plugin/plugin.json` present.
 - Do not leave `[TODO: ...]` placeholders in plugin manifests.
 - Keep `apps` and `mcpServers` out of `plugin.json` unless their companion files are actually created.
-- Omit unsupported plugin manifest fields that validation rejects, including `hooks`.
+- Treat `author` and `interface` as optional manifest metadata. Validate their existing rich
+  field contract whenever either object is present.
+- Allow `hooks` as one `./`-prefixed path, an array of paths, one inline hooks object, or an array
+  of inline hooks objects. Path companions must exist, contain valid hook configuration, and stay
+  inside the plugin root.
+- Resolve a declared `skills` path from the plugin root and validate skills from that destination.
+  When `skills` or `hooks` is omitted, preserve optional discovery from `skills/` and
+  `hooks/hooks.json` respectively.
 - If creating files inside an existing plugin path, use `--force` only when overwrite is intentional.
 - Preserve any existing marketplace `interface.displayName`.
 - When generating marketplace entries, always write `policy.installation`, `policy.authentication`, and `category` even if their values are defaults.

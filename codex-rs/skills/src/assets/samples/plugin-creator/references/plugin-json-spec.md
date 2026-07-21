@@ -15,7 +15,7 @@
   "license": "MIT",
   "keywords": ["keyword1", "keyword2"],
   "skills": "./skills/",
-  "hooks": "./hooks.json",
+  "hooks": "./hooks/hooks.json",
   "mcpServers": "./.mcp.json",
   "apps": "./.app.json",
   "interface": {
@@ -53,7 +53,7 @@
 - `name` (`string`): Plugin identifier (kebab-case, no spaces). Required if `plugin.json` is provided and used as manifest name and component namespace.
 - `version` (`string`): Plugin semantic version.
 - `description` (`string`): Short purpose summary.
-- `author` (`object`): Publisher identity.
+- `author` (`object`, optional): Publisher identity.
   - `name` (`string`): Author or team name.
   - `email` (`string`): Contact email.
   - `url` (`string`): Author/team homepage or profile URL.
@@ -61,11 +61,34 @@
 - `repository` (`string`): Source code URL.
 - `license` (`string`): License identifier (for example `MIT`, `Apache-2.0`).
 - `keywords` (`array` of `string`): Search/discovery tags.
-- `skills` (`string`): Relative path to skill directories/files.
-- `hooks` (`string`): Hook config path.
+- `skills` (`string`, optional): Relative path to skill directories/files. When omitted, Codex
+  discovers an optional `skills/` directory.
+- `hooks` (`string`, array of strings, object, or array of objects; optional): One or more hook
+  config paths or inline hook configurations. When omitted, Codex discovers an optional
+  `hooks/hooks.json` file.
 - `mcpServers` (`string` or `object`): MCP config path, or an object whose keys are MCP server names and whose values are MCP server config objects.
 - `apps` (`string`): App manifest path for plugin integrations.
-- `interface` (`object`): Interface/UX metadata block for plugin presentation.
+- `interface` (`object`, optional): Interface/UX metadata block for plugin presentation.
+
+Hook path and inline forms use the same hook-file schema:
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^apply_patch$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 scripts/check_patch.py"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
 
 `mcpServers` may be declared as a companion file path:
 
@@ -113,9 +136,13 @@ Or as an object directly in `plugin.json`:
 
 ### Path conventions and defaults
 
-- Path values should be relative and begin with `./`.
-- `skills`, `hooks`, and string-valued `mcpServers` are supplemented on top of default component discovery; they do not replace defaults.
-- Custom path values must follow the plugin root convention and naming/namespacing rules.
+- Path values must begin with `./`, resolve relative to the plugin root, and stay inside the plugin
+  archive after both lexical normalization and symlink resolution.
+- A declared `skills` path selects the destination whose skill manifests are validated.
+- Declared `hooks` entries replace default hook discovery. Every path companion must be an
+  existing regular file containing valid JSON and the same hook schema accepted inline.
+- When `skills` or `hooks` is omitted, the optional discovery defaults are `skills/` and
+  `hooks/hooks.json`. A missing optional default is not a validation error.
 - This repo’s scaffold writes `.codex-plugin/plugin.json`; treat that as the manifest location this skill generates.
 
 # Marketplace JSON sample spec
@@ -202,8 +229,8 @@ personal marketplace unless the caller explicitly requests a repo-local destinat
 
 - The validator mirrors the workspace plugin ingestion schema so generated plugins follow the same
   manifest contract from the start.
-- Plugin manifests must include real values for `name`, `version`, `description`,
-  `author.name`, and the required `interface` fields.
+- Plugin manifests must include real values for `name`, `version`, and `description`. `author` and
+  `interface` are optional; their existing field, URL, and asset validation applies when present.
 - `version` must use strict semver.
 - `websiteURL`, `privacyPolicyURL`, and `termsOfServiceURL` must be absolute `https://` URLs when
   present.
@@ -212,7 +239,8 @@ personal marketplace unless the caller explicitly requests a repo-local destinat
 - `apps` should appear in `plugin.json` only when `.app.json` actually exists.
 - `mcpServers` may point to `.mcp.json` or contain the MCP server object directly in
   `plugin.json`.
-- Validation rejects unsupported manifest fields such as `hooks`, so the scaffold keeps them out of
-  generated manifests.
+- Validation accepts all four documented `hooks` forms and fails closed for missing or invalid path
+  companions, mixed arrays, unsupported types, traversal, absolute paths, and archive escapes.
+- Validation resolves `skills` from the declared manifest path instead of assuming `skills/`.
 - Run `scripts/validate_plugin.py <plugin-path>` before handing back a generated plugin. It adds one
   intentional preflight check that rejects leftover `[TODO: ...]` placeholders.

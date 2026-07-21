@@ -203,7 +203,11 @@ def parse_args() -> argparse.Namespace:
             "Pass an explicit repo path only when a repo/team plugin is intended."
         ),
     )
-    parser.add_argument("--with-skills", action="store_true", help="Create skills/ directory")
+    parser.add_argument(
+        "--with-skills",
+        action="store_true",
+        help="Compatibility flag; skills/ is created for every rich scaffold",
+    )
     parser.add_argument("--with-hooks", action="store_true", help="Create hooks/ directory")
     parser.add_argument("--with-scripts", action="store_true", help="Create scripts/ directory")
     parser.add_argument("--with-assets", action="store_true", help="Create assets/ directory")
@@ -276,8 +280,11 @@ def main() -> None:
         args.force,
     )
 
+    # The rich scaffold always declares `skills`, so keep that destination valid even when the
+    # caller does not request a starter skill yet. `--with-skills` remains accepted for existing
+    # commands.
+    (plugin_root / "skills").mkdir(parents=True, exist_ok=True)
     optional_directories = {
-        "skills": args.with_skills,
         "hooks": args.with_hooks,
         "scripts": args.with_scripts,
         "assets": args.with_assets,
